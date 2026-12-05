@@ -37,7 +37,7 @@ namespace oomtm450PuckMod_UniqueLogName {
         public class ChatManager_Client_SendChatMessageRpc_Patch {
             [HarmonyPrefix]
             private static bool Prefix(string content, bool isQuickChat, bool isTeamChat, RpcParams rpcParams) {
-                Player player = PlayerManager.Instance.GetPlayerByClientId(rpcParams.Receive.SenderClientId);
+                Player player = PlayerRegistry.GetPlayerByClientId(rpcParams.Receive.SenderClientId);
                 if (player == null || !player)
                     return false;
 
@@ -52,7 +52,7 @@ namespace oomtm450PuckMod_UniqueLogName {
         /// </summary>
         private static void Patch(string logName, string chatLogName = "") {
             try {
-                string logDirectoryPath = GetPrivateField<string>(typeof(LogManager), null, "logDirectoryPath");
+                string logDirectoryPath = Path.GetDirectoryName(LogManager.LogFilePath);
 
                 if (string.IsNullOrEmpty(chatLogName))
                     _chatLogPath = "";
@@ -64,14 +64,20 @@ namespace oomtm450PuckMod_UniqueLogName {
                 };
 
                 FieldInfo streamWriterFieldInfo = typeof(LogManager).GetField("streamWriter", BindingFlags.NonPublic | BindingFlags.Static);
-                StreamWriter oldSw = (StreamWriter)streamWriterFieldInfo.GetValue(null);
 
-                if (oldSw != null) {
-                    oldSw.Close();
-                    oldSw = null;
+                // LogManager writes to the stream under this lock, so the swap has to happen under it too.
+                object logLock = typeof(LogManager).GetField("logLock", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) ?? new object();
+
+                lock (logLock) {
+                    StreamWriter oldSw = (StreamWriter)streamWriterFieldInfo.GetValue(null);
+
+                    if (oldSw != null) {
+                        oldSw.Close();
+                        oldSw = null;
+                    }
+
+                    streamWriterFieldInfo.SetValue(null, sw);
                 }
-
-                streamWriterFieldInfo.SetValue(null, sw);
             }
             catch (Exception ex) {
                 Logging.LogError($"Error in {nameof(Patch)}().\n{ex}");
@@ -117,7 +123,7 @@ namespace oomtm450PuckMod_UniqueLogName {
                 if (IsDedicatedServer())
                     _harmony.UnpatchSelf();
 
-                Patch("Puck.log");
+                Patch(Path.GetFileName(LogManager.LogFilePath));
 
                 Logging.Log($"Disabled.");
 
@@ -131,7 +137,7 @@ namespace oomtm450PuckMod_UniqueLogName {
         }
 
         private static void LogChat(Player player, string message) {
-            File.AppendAllText(_chatLogPath, $"{DateTime.UtcNow} #{player.Number.Value} {player.Username.Value} ({player.OwnerClientId}) [{player.SteamId.Value}] sent message \"{message}\"\n");
+            File.AppendAllText(_chatLogPath, $"{DateTime.UtcNow} #{player.Number} {player.Username} ({player.OwnerClientId}) [{player.SteamId}] sent message \"{message}\"\n");
         }
 
         public static T GetPrivateField<T>(Type typeContainingField, object instanceOfType, string fieldName) {
