@@ -4,12 +4,15 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace oomtm450PuckMod_UniqueLogName {
     /// <summary>
     /// Class containing the main code for the UniqueLogName patch.
     /// </summary>
-    public class UniqueLogName : IPuckMod {
+    public class UniqueLogName : IPuckPlugin {
         #region Fields
         /// <summary>
         /// Harmony, harmony instance to patch the Puck's code.
@@ -20,31 +23,65 @@ namespace oomtm450PuckMod_UniqueLogName {
         /// Bool, true if the mod has been patched in.
         /// </summary>
         private static bool _harmonyPatched = false;
+
+        /// <summary>
+        /// String, path of the chat log.
+        /// </summary>
+        private static string _chatLogPath = "";
         #endregion
+
+        /// <summary>
+        /// Class that patches the Client_SendChatMessageRpc event from ChatManager.
+        /// </summary>
+        [HarmonyPatch(typeof(ChatManager), "Client_SendChatMessageRpc")]
+        public class ChatManager_Client_SendChatMessageRpc_Patch {
+            [HarmonyPrefix]
+            private static bool Prefix(string content, bool isQuickChat, bool isTeamChat, RpcParams rpcParams) {
+                Player player = PlayerRegistry.GetPlayerByClientId(rpcParams.Receive.SenderClientId);
+                if (player == null || !player)
+                    return false;
+
+                LogChat(player, content);
+
+                return true;
+            }
+        }
 
         /// <summary>
         /// Method that patches the logs.
         /// </summary>
-        private static void Patch(string logName) {
+        private static void Patch(string logName, string chatLogName = "") {
             try {
-                string path = Path.Combine(LogManager.Instance.LogsPath, logName);
+                string logDirectoryPath = Path.GetDirectoryName(LogManager.LogFilePath);
 
-                StreamWriter sw = new StreamWriter(path, false, Encoding.UTF8) {
+                if (string.IsNullOrEmpty(chatLogName))
+                    _chatLogPath = "";
+                else
+                    _chatLogPath = Path.Combine(logDirectoryPath, chatLogName);
+
+                StreamWriter sw = new StreamWriter(Path.Combine(logDirectoryPath, logName), false, Encoding.UTF8) {
                     AutoFlush = true,
                 };
 
-                FieldInfo streamWriterFieldInfo = typeof(LogManager).GetField("streamWriter", BindingFlags.NonPublic | BindingFlags.Instance);
-                StreamWriter oldSw = (StreamWriter)streamWriterFieldInfo.GetValue(LogManager.Instance);
+                FieldInfo streamWriterFieldInfo = typeof(LogManager).GetField("streamWriter", BindingFlags.NonPublic | BindingFlags.Static);
 
-                if (oldSw != null) {
-                    oldSw.Close();
-                    oldSw = null;
+                // LogManager writes to the stream under this lock, so the swap has to happen under it too.
+                object logLock = typeof(LogManager).GetField("logLock", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null) ?? new object();
+
+                lock (logLock) {
+                    StreamWriter oldSw = (StreamWriter)streamWriterFieldInfo.GetValue(null);
+
+                    if (oldSw != null) {
+                        oldSw.Close();
+                        oldSw = null;
+                    }
+
+                    streamWriterFieldInfo.SetValue(null, sw);
                 }
-
-                streamWriterFieldInfo.SetValue(LogManager.Instance, sw);
             }
             catch (Exception ex) {
-                Logging.LogError($"Error in Patch().\n{ex}");
+                Logging.LogError($"Error in {nameof(Patch)}().\n{ex}");
+                throw ex;
             }
         }
 
@@ -56,8 +93,10 @@ namespace oomtm450PuckMod_UniqueLogName {
             try {
                 Logging.Log($"Enabling...");
 
-                _harmony.PatchAll();
-                Patch(string.Format("Puck_{0:yyyy-MM-dd_HH-mm-ss}.log", DateTime.Now));
+                if (IsDedicatedServer())
+                    _harmony.PatchAll();
+
+                Patch(string.Format("Puck_{0:yyyy-MM-dd_HH-mm-ss}.log", DateTime.Now), string.Format("PuckChat_{0:yyyy-MM-dd_HH-mm-ss}.log", DateTime.Now));
 
                 Logging.Log($"Enabled.");
 
@@ -81,8 +120,10 @@ namespace oomtm450PuckMod_UniqueLogName {
 
                 Logging.Log($"Disabling...");
 
-                Patch("Puck.log");
-                _harmony.UnpatchSelf();
+                if (IsDedicatedServer())
+                    _harmony.UnpatchSelf();
+
+                Patch(Path.GetFileName(LogManager.LogFilePath));
 
                 Logging.Log($"Disabled.");
 
@@ -93,6 +134,25 @@ namespace oomtm450PuckMod_UniqueLogName {
                 Logging.LogError($"Failed to disable.\n{ex}");
                 return false;
             }
+        }
+
+        private static void LogChat(Player player, string message) {
+            File.AppendAllText(_chatLogPath, $"{DateTime.UtcNow} #{player.Number} {player.Username} ({player.OwnerClientId}) [{player.SteamId}] sent message \"{message}\"\n");
+        }
+
+        public static T GetPrivateField<T>(Type typeContainingField, object instanceOfType, string fieldName) {
+            if (instanceOfType == null)
+                return (T)typeContainingField.GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Static).GetValue(instanceOfType);
+            else
+                return (T)typeContainingField.GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance).GetValue(instanceOfType);
+        }
+
+        /// <summary>
+        /// Function that returns true if the instance is a dedicated server.
+        /// </summary>
+        /// <returns>Bool, true if this is a dedicated server.</returns>
+        public static bool IsDedicatedServer() {
+            return SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null;
         }
     }
 }
