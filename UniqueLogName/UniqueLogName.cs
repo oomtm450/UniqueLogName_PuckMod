@@ -4,6 +4,7 @@ using System;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -42,6 +43,55 @@ namespace oomtm450PuckMod_UniqueLogName {
                     return false;
 
                 LogChat(player, content);
+
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Class that patches the Client_RequestVoteKickRpc event from Player.
+        /// This is the vote kick requested from the scoreboard, which starts the vote or votes yes if it is already running.
+        /// </summary>
+        [HarmonyPatch(typeof(Player), nameof(Player.Client_RequestVoteKickRpc))]
+        public class Player_Client_RequestVoteKickRpc_Patch {
+            [HarmonyPrefix]
+            private static bool Prefix(Player __instance, NetworkObjectReference targetPlayerReference, RpcParams rpcParams) {
+                try {
+                    // The game ignores the request if it was not sent by the owner of the player.
+                    if (!__instance || rpcParams.Receive.SenderClientId != __instance.OwnerClientId)
+                        return true;
+
+                    Player targetPlayer = NetworkUtils.GetComponentFromNetworkObjectReference<Player>(targetPlayerReference);
+                    string target = targetPlayer ? GetPlayerLogName(targetPlayer) : "unknown player";
+
+                    LogChatEvent(__instance, $"requested vote kick of {target} using the scoreboard");
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(Player_Client_RequestVoteKickRpc_Patch)} Prefix().\n{ex}");
+                }
+
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Class that patches the Client_RequestVoteCastRpc event from Player.
+        /// This is the vote cast with the vote yes/no keys (F1/F2 by default).
+        /// </summary>
+        [HarmonyPatch(typeof(Player), nameof(Player.Client_RequestVoteCastRpc))]
+        public class Player_Client_RequestVoteCastRpc_Patch {
+            [HarmonyPrefix]
+            private static bool Prefix(Player __instance, int voteId, bool inFavour, RpcParams rpcParams) {
+                try {
+                    // The game ignores the request if it was not sent by the owner of the player.
+                    if (!__instance || rpcParams.Receive.SenderClientId != __instance.OwnerClientId)
+                        return true;
+
+                    LogChatEvent(__instance, $"voted {(inFavour ? "yes" : "no")} on {GetVoteLogName(voteId)}");
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(Player_Client_RequestVoteCastRpc_Patch)} Prefix().\n{ex}");
+                }
 
                 return true;
             }
@@ -137,7 +187,40 @@ namespace oomtm450PuckMod_UniqueLogName {
         }
 
         private static void LogChat(Player player, string message) {
-            File.AppendAllText(_chatLogPath, $"{DateTime.UtcNow} #{player.Number} {player.Username} ({player.OwnerClientId}) [{player.SteamId}] sent message \"{message}\"\n");
+            LogChatEvent(player, $"sent message \"{message}\"");
+        }
+
+        /// <summary>
+        /// Method that writes something a player did to the chat log.
+        /// </summary>
+        /// <param name="player">Player, player that did the action.</param>
+        /// <param name="action">String, what the player did.</param>
+        private static void LogChatEvent(Player player, string action) {
+            File.AppendAllText(_chatLogPath, $"{DateTime.UtcNow} {GetPlayerLogName(player)} {action}\n");
+        }
+
+        /// <summary>
+        /// Function that returns how a player is written in the chat log.
+        /// </summary>
+        /// <param name="player">Player, player to write.</param>
+        /// <returns>String, number, username, client Id and Steam Id of the player.</returns>
+        private static string GetPlayerLogName(Player player) {
+            return $"#{player.Number} {player.Username} ({player.OwnerClientId}) [{player.SteamId}]";
+        }
+
+        /// <summary>
+        /// Function that returns how a vote is written in the chat log.
+        /// </summary>
+        /// <param name="voteId">Int, Id of the vote.</param>
+        /// <returns>String, title of the vote without its rich text tags, followed by its data if there is any (Steam Id of the target for a kick).</returns>
+        private static string GetVoteLogName(int voteId) {
+            if (!VoteRegistry.TryGetVote(voteId, out VoteState vote))
+                return $"vote {voteId} that is not running";
+
+            string title = Regex.Replace(vote.Title.ToString(), @"</?(color|player)(=[^>]*)?>", "");
+            string data = vote.Data.ToString();
+
+            return string.IsNullOrEmpty(data) ? $"vote \"{title}\"" : $"vote \"{title}\" [{data}]";
         }
 
         public static T GetPrivateField<T>(Type typeContainingField, object instanceOfType, string fieldName) {
