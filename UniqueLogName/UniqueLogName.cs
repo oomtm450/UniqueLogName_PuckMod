@@ -75,6 +75,29 @@ namespace oomtm450PuckMod_UniqueLogName {
         }
 
         /// <summary>
+        /// Class that patches the Client_RequestForfeitRpc event from Player.
+        /// This is the vote to forfeit requested from the pause menu, which starts the vote or votes yes if it is already running.
+        /// </summary>
+        [HarmonyPatch(typeof(Player), nameof(Player.Client_RequestForfeitRpc))]
+        public class Player_Client_RequestForfeitRpc_Patch {
+            [HarmonyPrefix]
+            private static bool Prefix(Player __instance, RpcParams rpcParams) {
+                try {
+                    // The game ignores the request if it was not sent by the owner of the player.
+                    if (!__instance || rpcParams.Receive.SenderClientId != __instance.OwnerClientId)
+                        return true;
+
+                    LogChatEvent(__instance, $"requested vote to forfeit for team {__instance.Team} using the pause menu");
+                }
+                catch (Exception ex) {
+                    Logging.LogError($"Error in {nameof(Player_Client_RequestForfeitRpc_Patch)} Prefix().\n{ex}");
+                }
+
+                return true;
+            }
+        }
+
+        /// <summary>
         /// Class that patches the Client_RequestVoteCastRpc event from Player.
         /// This is the vote cast with the vote yes/no keys (F1/F2 by default).
         /// </summary>
